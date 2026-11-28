@@ -90,6 +90,29 @@ TokenStorage='/home/JackrabbitAI/Tokens'
 
 MasterNice=os.getpriority(os.PRIO_PROCESS,0)
 
+# Checksto see if this current program is a CGI
+
+def IsCGI():
+    # 1. Identity: Proves the script was invoked via the CGI protocol
+    gateway = os.environ.get("GATEWAY_INTERFACE", "")
+    request_method = os.environ.get("REQUEST_METHOD", "")
+
+    if not (gateway.startswith("CGI/") and request_method):
+        return False
+
+    # 2. Parameters: Variables used by CGI scripts to receive input data
+    # - QUERY_STRING: GET / URL parameters (always set by RFC 3875, even if empty)
+    # - CONTENT_LENGTH / CONTENT_TYPE: POST / stdin payload metadata
+    # - PATH_INFO: Extra URL path segments used as positional parameters
+    param_vars = (
+        "QUERY_STRING",
+        "CONTENT_LENGTH",
+        "CONTENT_TYPE",
+        "PATH_INFO",
+    )
+
+    return any(var in os.environ for var in param_vars)
+
 # The `DecodeUnicode` function takes a string input `text` and replaces various
 # Unicode characters with their corresponding ASCII equivalents.
 

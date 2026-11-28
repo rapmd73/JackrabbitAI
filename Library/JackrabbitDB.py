@@ -52,8 +52,8 @@ class JackrabbitDB:
         self.dbTransaction=f"{self.dbDir}/Transaction.log"
         # locks have auto expire
         self.expire=expire
-        self.dbExpireLock=DLM.Locker(f"dbExpireLock.{self.dbDir}",Timeout=self.expire,Retry=37,name=self.dlmName,identity=self.dlmIdentity,AllowExtention=self.AllowExtention)
-        self.dbExpireMemory=DLM.Locker(f"dbExpireMemory.{self.dbDir}",ID=f"dbExpire.{self.dbDir}",Timeout=self.expire,Retry=37,name=self.dlmName,identity=self.dlmIdentity,AllowExtention=self.AllowExention)
+        self.dbExpireLock=DLM.Locker(f"dbExpireLock.{self.dbDir}",Timeout=7,Retry=37,name=self.dlmName,identity=self.dlmIdentity,AllowExtention=self.AllowExtention)
+        self.dbExpireMemory=DLM.Locker(f"dbExpireMemory.{self.dbDir}",ID=f"dbExpire.{self.dbDir}",Timeout=self.expire,Retry=37,name=self.dlmName,identity=self.dlmIdentity,AllowExtention=self.AllowExtention)
 
         self.dbLock={}  # Extablish dict for main and record locks
         self.dbLock['jrdbMAIN']=DLM.Locker(f"dbLock.{self.dbDir}",Timeout=self.dbLockExpire(),Retry=7,name=self.dlmName,identity=self.dlmIdentity,AllowExtention=self.AllowExtention)
@@ -84,15 +84,16 @@ class JackrabbitDB:
     def dbLockExpire(self,expire=None):
         # This is not the best approach, but this is CRITICAL
         while True:
-            status=self.dbExpireLock.Lock()
+            status=self.dbExpireLock.IsLocked(acquire=True)
             if status=='locked':
                 break
-            CF.ElasticSleep()
+            os.sched_yield()
+            time.sleep(0.1)
 
         try:
             sData=self.dbExpireMemory.Get()
 
-            remote=0
+            remote=self.expire
             if sData is not None and 'DataStore' in sData:
                 try:
                     remote=float(sData['DataStore'])
@@ -105,8 +106,8 @@ class JackrabbitDB:
                 self.expire=max(remote,self.expire)
 
             # Update only id local if higher. Figure out a way to force push
-            if self.expire>=remote:
-                self.dbExpireMemory.Put(data=str(self.expire),expire=self.expire*10)
+            if self.expire>remote:
+                self.dbExpireMemory.Put(data=str(self.expire),expire=self.expire)
         finally:
             self.dbExpireLock.Unlock()
 
@@ -133,15 +134,8 @@ class JackrabbitDB:
                 self.Lock()
                 return func(self, *args, **kwargs)
 
-            # If we are not the owner, we just wait our turn. Timeouts are
-            # printed. Need a better way, but for now, this works to make sure the
-            # lock is OWNED by THIS process.
-
-            status='timeout'
-            while status!='locked':
-                status=self.WaitLock()
-                if status=='timeout':
-                    print('lock timeout')
+            # Wait until its our turn
+            status=self.WaitLock()
 
             try:
                 return func(self, *args, **kwargs)
@@ -186,17 +180,19 @@ class JackrabbitDB:
             return "notfound"
         res=self.dbLock[id].Unlock()
         t=time.time()-self.lockDelta[id]    # Time actually locked
-        print(f"{id:20} {t}")
+        if t>(self.expire/2):
+            self.dbLockExpire(self.expire*2)
+            if not CF.IsCGI():
+                print(f"Lock expire set to: {self.expire}")
         self.dbLock.pop(id,None)
         self.lockDelta.pop(id,None)
         return res
 
     def Relock(self,id='jrdbMAIN'):
-        self.expire=self.dbLockExpire()
         if (time.time()-self.lockDelta[id])>(self.expire/2):
-            self.dbLockExpire(self.expire*2)
-            print(f"Lock expiration doubled: {self.expire}")
-        return (self.Lock(id=id).lower()=='locked')
+            self.Lock(id=id)
+            if not CF.IsCGI():
+                print(f"Lock expiration reset: {self.expire}")
 
     # Brutal and unforgiving, but stable
     def WaitLock(self,id='jrdbMAIN'):
@@ -206,11 +202,8 @@ class JackrabbitDB:
         stime=time.time()
         while True:
             status=self.IsLocked(True,id)
-            if status!='notowner':  # Someone else has it locked
+            if status.lower()=='locked':  # Someone else has it locked
                 break
-            # if wait time expires
-            if (time.time()-stime)>self.dbLockExpire():
-                return 'timeout'
             os.sched_yield()
             time.sleep(0.1) # sleep 1/10th second
         return status
